@@ -33,7 +33,7 @@ jobs:
         with:
           go-version: ${{ steps.plan.outputs.go }}
           cache: false
-      - name: Build the latest package
+      - name: Build amd64 and arm64 packages
         if: steps.plan.outputs.version != ''
         run: make builder build
       - id: upload
@@ -41,7 +41,7 @@ jobs:
         if: steps.plan.outputs.version != ''
         with:
           name: package
-          path: build/dottedmag-caddy-cloudflare_${{ steps.plan.outputs.version }}_amd64.deb
+          path: build/dottedmag-caddy-cloudflare_${{ steps.plan.outputs.version }}_*.deb
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -76,9 +76,9 @@ jobs:
         env:
           APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
         run: build/bin/publisher sign
-      - name: Verify the APT download
+      - name: Verify both APT downloads
         run: go run ./tests/checkapt
-      - name: Publish the checked package and public key
+      - name: Publish both packages and the public key
         if: steps.site.outputs.release != ''
         env:
           GH_TOKEN: ${{ github.token }}

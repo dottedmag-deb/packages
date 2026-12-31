@@ -20,7 +20,7 @@ const triple = `[0-9]+\.[0-9]+\.[0-9]+`
 
 var (
 	stable         = regexp.MustCompile("^" + triple + "$")
-	packageVersion = regexp.MustCompile(`^(` + triple + `)\+cloudflare(` + triple + `)-1\+go(` + triple + `)$`)
+	packageVersion = regexp.MustCompile(`^(` + triple + `)\+cloudflare(` + triple + `)-2\+go(` + triple + `)$`)
 )
 
 type asset struct {
@@ -88,58 +88,63 @@ func latestGo() string {
 }
 
 type target struct {
-	Caddy, Cloudflare, Go, Digest string
+	Caddy, Cloudflare, Go string
+	Digests               map[string]string
 }
 
 func (t target) version() string {
-	return t.Caddy + "+cloudflare" + t.Cloudflare + "-1+" + t.Go
+	return t.Caddy + "+cloudflare" + t.Cloudflare + "-2+" + t.Go
 }
 
-func (t target) upstream() string {
-	return "caddy_" + t.Caddy + "_linux_amd64.deb"
+func (t target) upstream(arch string) string {
+	return "caddy_" + t.Caddy + "_linux_" + arch + ".deb"
 }
 
-type deb struct {
-	Version, Digest string
-	AssetID, KeyID  int64
+type release struct {
+	Version  string
+	KeyID    int64
+	Packages map[string]asset
 }
 
-func filename(v string) string { return name + "_" + v + "_amd64.deb" }
+func filename(v, arch string) string { return name + "_" + v + "_" + arch + ".deb" }
 
 // Both jobs read Releases so a retried publish can reuse a completed upload.
-func published() []deb {
-	var packages []deb
+func published() []release {
+	var releases []release
 	for _, r := range githubList(os.Getenv("GITHUB_REPOSITORY") + "/releases") {
 		v, ok := strings.CutPrefix(r.Tag, "deb-")
 		if !ok || r.Draft || r.Prerelease || !packageVersion.MatchString(v) {
 			continue
 		}
-		p := deb{Version: v}
+		p := release{Version: v, Packages: make(map[string]asset)}
 		for _, a := range r.Assets {
 			if a.State != "uploaded" {
 				continue
 			}
-			switch {
-			case a.Name == "key.asc":
+			if a.Name == "key.asc" {
 				p.KeyID = a.ID
-			case strings.HasSuffix(a.Name, ".deb"):
-				require(p.AssetID == 0, "multiple packages in %s", r.Tag)
-				p.AssetID, p.Digest = a.ID, a.Digest
+			}
+			for _, arch := range architectures {
+				if strings.HasSuffix(a.Name, "_"+arch+".deb") {
+					require(p.Packages[arch].ID == 0, "multiple %s packages in %s", arch, r.Tag)
+					require(a.ID != 0 && a.Digest != "", "missing asset ID or digest for %s", a.Name)
+					p.Packages[arch] = a
+				}
 			}
 		}
-		require(p.AssetID != 0 && p.Digest != "", "missing package or digest in %s", r.Tag)
-		packages = append(packages, p)
+		require(len(p.Packages) == len(architectures), "incomplete release %s", r.Tag)
+		releases = append(releases, p)
 	}
-	return packages
+	return releases
 }
 
-func contains(packages []deb, v string) bool {
-	return slices.ContainsFunc(packages, func(p deb) bool { return p.Version == v })
+func contains(releases []release, v string) bool {
+	return slices.ContainsFunc(releases, func(r release) bool { return r.Version == v })
 }
 
-func topTen(packages []deb) []deb {
+func topTen(releases []release) []release {
 	// All three fields are numeric triples in Debian comparison order.
-	slices.SortFunc(packages, func(a, b deb) int {
+	slices.SortFunc(releases, func(a, b release) int {
 		x := packageVersion.FindStringSubmatch(a.Version)
 		y := packageVersion.FindStringSubmatch(b.Version)
 		for i := 1; i <= 3; i++ {
@@ -149,24 +154,26 @@ func topTen(packages []deb) []deb {
 		}
 		return 0
 	})
-	return packages[:min(10, len(packages))]
+	return releases[:min(10, len(releases))]
 }
 
-func packageSet(packages []deb) string {
+func packageSet(releases []release) string {
 	h := sha256.New()
-	for _, p := range packages {
-		fmt.Fprintf(h, "%s\t%s\n", p.Version, p.Digest)
+	for _, r := range releases {
+		for _, arch := range architectures {
+			fmt.Fprintf(h, "%s\t%s\n", filename(r.Version, arch), r.Packages[arch].Digest)
+		}
 	}
 	return fmt.Sprintf("X-Package-Set: %x", h.Sum(nil))
 }
 
-func current(packages []deb) bool {
+func current(releases []release) bool {
 	index, err := command("curl", "-fsSL", "--retry", "2", siteURL+"InRelease").Output()
 	if err != nil {
 		return false
 	}
 	lines := strings.Split(string(index), "\n")
-	if !slices.Contains(lines, packageSet(packages)) {
+	if !slices.Contains(lines, packageSet(releases)) {
 		return false
 	}
 	for _, line := range lines {
@@ -186,22 +193,24 @@ func plan() {
 	}
 	caddy, assets := latest("caddyserver/caddy/releases")
 	dns, _ := latest("caddy-dns/cloudflare/tags")
-	t := target{Caddy: caddy, Cloudflare: dns, Go: latestGo()}
+	t := target{Caddy: caddy, Cloudflare: dns, Go: latestGo(), Digests: make(map[string]string)}
 	for _, a := range assets {
-		if a.Name == t.upstream() {
-			t.Digest = a.Digest
+		for _, arch := range architectures {
+			if a.Name == t.upstream(arch) {
+				t.Digests[arch] = a.Digest
+			}
 		}
 	}
 	log.Print("Selected ", t.version())
-	packages := published()
-	if contains(packages, t.version()) {
+	releases := published()
+	if contains(releases, t.version()) {
 		writeJSON(path, nil)
 	} else {
 		writeJSON(path, t)
 		fmt.Printf("version=%s\ngo=%s\n", t.version(), t.Go[2:])
 	}
 	// A previous deployment can be recovered even if the new build fails.
-	if len(packages) > 0 && !current(topTen(packages)) {
+	if len(releases) > 0 && !current(topTen(releases)) {
 		fmt.Println("refresh=true")
 	}
 }

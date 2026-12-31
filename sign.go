@@ -40,7 +40,7 @@ func writeSite(file string, data []byte) {
 	must.OK(os.WriteFile(site+"/"+file, data, 0644))
 }
 
-func aptIndex(packages []deb) []byte {
+func aptIndex(releases []release) []byte {
 	cmd := command("apt-ftparchive", "packages", "pool")
 	cmd.Dir = site
 	index := must.OK1(cmd.Output())
@@ -53,7 +53,7 @@ func aptIndex(packages []deb) []byte {
 
 	cmd = command("apt-ftparchive", "release", ".")
 	cmd.Dir = site
-	data := append([]byte(packageSet(packages)+"\n"), must.OK1(cmd.Output())...)
+	data := append([]byte(packageSet(releases)+"\n"), must.OK1(cmd.Output())...)
 	writeSite("Release", data)
 	return data
 }
@@ -62,9 +62,9 @@ func sign() {
 	key := signingKey()
 	signer, ok := key.SigningKey(time.Now())
 	require(ok && signer.PrivateKey != nil && !signer.PrivateKey.Encrypted, "APT_SIGNING_KEY needs a valid unencrypted signing key")
-	var packages []deb
-	readJSON("build/selected.json", &packages)
-	data := aptIndex(packages)
+	var releases []release
+	readJSON("build/selected.json", &releases)
+	data := aptIndex(releases)
 
 	var public, inline, detached bytes.Buffer
 	pub := must.OK1(armor.Encode(&public, openpgp.PublicKeyType, nil))
@@ -79,24 +79,28 @@ func sign() {
 	writeSite("InRelease", inline.Bytes())
 	must.OK(openpgp.ArmoredDetachSign(&detached, key, bytes.NewReader(data), config))
 	writeSite("Release.gpg", detached.Bytes())
-	indexHTML(packages, fmt.Sprintf("%X", key.PrimaryKey.Fingerprint))
+	indexHTML(releases, fmt.Sprintf("%X", key.PrimaryKey.Fingerprint))
 }
 
-func indexHTML(packages []deb, fingerprint string) {
+func indexHTML(releases []release, fingerprint string) {
 	var page bytes.Buffer
 	fmt.Fprintf(&page, `<!doctype html>
 <html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Caddy with Cloudflare DNS for Debian</title>
-<h1>Caddy with Cloudflare DNS for Debian amd64</h1>
-<pre>deb [arch=amd64 signed-by=/etc/apt/keyrings/%s.asc] %s ./</pre>
+<h1>Caddy with Cloudflare DNS for Debian amd64 and arm64</h1>
+<pre>deb [signed-by=/etc/apt/keyrings/%s.asc] %s ./</pre>
 <p><a href="https://github.com/%s/releases">All releases</a>
  · <a href="key.asc">Signing key</a> <code>%s</code>
  · <a href="Packages">Package checksums</a></p>
 <ul>
 `, name, siteURL, os.Getenv("GITHUB_REPOSITORY"), fingerprint)
-	for _, p := range packages {
-		fmt.Fprintf(&page, "<li><a href=\"pool/%[1]s\">%[1]s</a></li>\n", filename(p.Version))
+	for _, r := range releases {
+		fmt.Fprintf(&page, "<li>%s", r.Version)
+		for _, arch := range architectures {
+			fmt.Fprintf(&page, " <a href=\"pool/%s\">%s</a>", filename(r.Version, arch), arch)
+		}
+		fmt.Fprintln(&page, "</li>")
 	}
 	fmt.Fprintln(&page, "</ul></html>")
 	writeSite("index.html", page.Bytes())

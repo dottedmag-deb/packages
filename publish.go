@@ -19,36 +19,46 @@ func download(id int64, path string) {
 }
 
 func assemble(v string) {
-	packages := published()
+	releases := published()
 	must.OK(os.MkdirAll("build", 0755))
 	must.OK(os.Mkdir(site, 0755))
 	must.OK(os.Mkdir(site+"/pool", 0755))
-	if len(packages) > 0 {
-		download(packages[0].KeyID, "build/previous.asc")
+	if len(releases) > 0 {
+		download(releases[0].KeyID, "build/previous.asc")
 	}
-	if v != "" && !contains(packages, v) {
+	if v != "" && !contains(releases, v) {
 		require(packageVersion.MatchString(v), "invalid package version %q", v)
-		path := "build/" + filename(v)
-		checkDeb(path, name, v)
-		packages = append(packages, deb{Version: v, Digest: digest(path)})
+		r := release{Version: v, Packages: make(map[string]asset)}
+		for _, arch := range architectures {
+			path := "build/" + filename(v, arch)
+			checkDeb(path, name, v, arch)
+			r.Packages[arch] = asset{Digest: digest(path)}
+		}
+		releases = append(releases, r)
 		fmt.Println("release=" + v)
 	}
-	selected := topTen(packages)
-	for _, p := range selected {
-		file := filename(p.Version)
-		path := site + "/pool/" + file
-		if p.AssetID == 0 {
-			must.OK(os.Link("build/"+file, path))
-		} else {
-			download(p.AssetID, path)
-			require(digest(path) == p.Digest, "SHA-256 mismatch for %s", file)
+	selected := topTen(releases)
+	for _, r := range selected {
+		for arch, a := range r.Packages {
+			file := filename(r.Version, arch)
+			path := site + "/pool/" + file
+			if a.ID == 0 {
+				must.OK(os.Link("build/"+file, path))
+			} else {
+				download(a.ID, path)
+				require(digest(path) == a.Digest, "SHA-256 mismatch for %s", file)
+			}
 		}
 	}
 	writeJSON("build/selected.json", selected)
 }
 
-func release(v string) {
+func createRelease(v string) {
 	require(packageVersion.MatchString(v), "invalid package version %q", v)
-	run(command("gh", "release", "create", "deb-"+v, "build/"+filename(v), site+"/key.asc",
-		"--target", os.Getenv("GITHUB_SHA"), "--title", v, "--notes", "Caddy with Cloudflare DNS for Debian amd64"))
+	args := []string{"release", "create", "deb-" + v, "--target", os.Getenv("GITHUB_SHA"), "--title", v,
+		"--notes", "Caddy with Cloudflare DNS for Debian amd64 and arm64", site + "/key.asc"}
+	for _, arch := range architectures {
+		args = append(args, "build/"+filename(v, arch))
+	}
+	run(command("gh", args...))
 }

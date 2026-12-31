@@ -20,6 +20,8 @@ const (
 	siteURL = "https://deb.dottedmag.net/"
 )
 
+var architectures = []string{"amd64", "arm64"}
+
 func main() {
 	log.SetFlags(0)
 	if len(os.Args) != 2 {
@@ -40,7 +42,7 @@ func main() {
 	case "sign":
 		sign()
 	case "release":
-		release(os.Getenv("VERSION"))
+		createRelease(os.Getenv("VERSION"))
 	default:
 		log.Fatalf("unknown command %q", os.Args[1])
 	}

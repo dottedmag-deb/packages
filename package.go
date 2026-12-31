@@ -7,14 +7,15 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/dottedmag/must"
 )
 
-func checkDeb(path, pkg, version string) {
-	for field, want := range map[string]string{"Package": pkg, "Architecture": "amd64", "Version": version} {
+func checkDeb(path, pkg, version, arch string) {
+	for field, want := range map[string]string{"Package": pkg, "Architecture": arch, "Version": version} {
 		if want == "" {
 			continue
 		}
@@ -23,23 +24,27 @@ func checkDeb(path, pkg, version string) {
 	}
 }
 
-func compile(t target, root string) {
+func compile(t target, root, arch string) {
 	bin := root + "/usr/bin/caddy"
 	cmd := command("xcaddy", "build", "v"+t.Caddy, "--with", "github.com/caddy-dns/cloudflare@v"+t.Cloudflare, "--output", bin)
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0")
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=0")
 	run(cmd)
-	goVersion := strings.TrimSpace(string(output("go", "version", bin)))
-	require(goVersion == bin+": "+t.Go, "expected %s, got %s", t.Go, goVersion)
+	info := string(output("go", "version", "-m", bin))
+	require(strings.HasPrefix(info, bin+": "+t.Go+"\n"), "expected %s for %s", t.Go, arch)
+	require(strings.Contains(info, "\tbuild\tGOOS=linux\n") && strings.Contains(info, "\tbuild\tGOARCH="+arch+"\n"), "expected linux/%s binary", arch)
+	require(strings.Contains(info, "\tdep\tgithub.com/caddyserver/caddy/v2\tv"+t.Caddy+"\t"), "expected Caddy v%s", t.Caddy)
+	require(strings.Contains(info, "\tdep\tgithub.com/caddy-dns/cloudflare\tv"+t.Cloudflare+"\t"), "missing Cloudflare module v%s", t.Cloudflare)
+	if arch != runtime.GOARCH {
+		return
+	}
 	version := string(output(bin, "version"))
 	require(strings.HasPrefix(version, "v"+t.Caddy+" "), "unexpected Caddy version %s", version)
 	modules := strings.Split(string(output(bin, "list-modules", "--versions")), "\n")
 	require(slices.Contains(modules, "dns.providers.cloudflare v"+t.Cloudflare), "missing Cloudflare module v%s", t.Cloudflare)
-	info := strings.Split(string(output(bin, "build-info")), "\n")
-	require(slices.Contains(info, "build\tGOARCH=amd64"), "expected amd64 Caddy binary")
 	run(command(bin, "validate", "--config", root+"/etc/caddy/Caddyfile"))
 }
 
-func metadata(t target, root string) {
+func metadata(t target, root, arch string) {
 	cache := strings.TrimSpace(string(output("go", "env", "GOMODCACHE"))) + "/github.com/"
 	docs := root + "/usr/share/doc/" + name
 	must.OK(os.MkdirAll(docs, 0755))
@@ -69,7 +74,7 @@ func metadata(t target, root string) {
 	owner := os.Getenv("GITHUB_REPOSITORY_OWNER")
 	control := fmt.Sprintf(`Package: %s
 Version: %s
-Architecture: amd64
+Architecture: %s
 Maintainer: %s <%s@users.noreply.github.com>
 Section: httpd
 Priority: optional
@@ -80,7 +85,7 @@ Conflicts: caddy
 Replaces: caddy
 Homepage: https://github.com/%s
 Description: Caddy %s with the Cloudflare DNS provider %s built with %s
-`, name, t.version(), owner, owner, size, t.Caddy, os.Getenv("GITHUB_REPOSITORY"), t.Caddy, t.Cloudflare, t.Go)
+`, name, t.version(), arch, owner, owner, size, t.Caddy, os.Getenv("GITHUB_REPOSITORY"), t.Caddy, t.Cloudflare, t.Go)
 	must.OK(os.WriteFile(root+"/DEBIAN/control", []byte(control), 0644))
 }
 
@@ -90,22 +95,29 @@ func build() {
 	if t == nil {
 		return
 	}
-	file := filename(t.version())
+	for _, arch := range architectures {
+		buildDeb(*t, arch)
+	}
+}
+
+func buildDeb(t target, arch string) {
+	file := filename(t.version(), arch)
 	if _, err := os.Stat("build/" + file); err == nil {
 		return
 	}
 	log.Print("Building ", file)
-	require(t.Digest != "", "missing SHA-256 for %s", t.upstream())
+	upstream := t.upstream(arch)
+	require(t.Digests[arch] != "", "missing SHA-256 for %s", upstream)
 	tmp := must.OK1(os.MkdirTemp(must.OK1(filepath.Abs("build")), "package-"))
 	defer os.RemoveAll(tmp)
 	base, root := tmp+"/base.deb", tmp+"/root"
-	url := "https://github.com/caddyserver/caddy/releases/download/v" + t.Caddy + "/" + t.upstream()
+	url := "https://github.com/caddyserver/caddy/releases/download/v" + t.Caddy + "/" + upstream
 	run(command("curl", "-fsSL", "--retry", "3", "-o", base, url))
-	require(digest(base) == t.Digest, "SHA-256 mismatch for %s", t.upstream())
-	checkDeb(base, "caddy", "")
+	require(digest(base) == t.Digests[arch], "SHA-256 mismatch for %s", upstream)
+	checkDeb(base, "caddy", "", arch)
 	run(command("dpkg-deb", "--raw-extract", base, root))
-	compile(*t, root)
-	metadata(*t, root)
+	compile(t, root, arch)
+	metadata(t, root, arch)
 	run(command("dpkg-deb", "--root-owner-group", "-Zxz", "--build", root, tmp+"/"+file))
 	must.OK(os.Rename(tmp+"/"+file, "build/"+file))
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/dottedmag/must"
@@ -40,8 +41,8 @@ func create(tag string, files []string) {
 }
 
 func github(args []string) {
-	if args[0] == "release" && args[1] == "create" && args[5] == "--target" && args[6] == os.Getenv("GITHUB_SHA") {
-		create(args[2], args[3:5])
+	if args[0] == "release" && args[1] == "create" && args[3] == "--target" && args[4] == os.Getenv("GITHUB_SHA") {
+		create(args[2], args[9:])
 		return
 	}
 	switch args[1] {
@@ -75,15 +76,23 @@ func main() {
 		case "https://deb.dottedmag.net/InRelease":
 			os.Stdout.Write(read("live"))
 		default:
-			if !strings.HasSuffix(url, "_linux_amd64.deb") || args[3] != "-o" {
+			_, file, ok := strings.Cut(url, "_linux_")
+			if !ok || args[3] != "-o" {
 				panic(args)
 			}
-			write(args[4], read("upstream.deb"))
+			write(args[4], read("upstream_"+file))
 		}
 	case "go":
 		switch args[0] {
 		case "version":
-			fmt.Printf("%s: go%s\n", args[1], os.Getenv("FIXTURE_GO"))
+			v := strings.Fields(string(read("compiled")))
+			if os.Getenv("WRONG_MODULE") == v[2] {
+				v[1] = "0.0.0"
+			}
+			fmt.Printf("%s: go%s\n", args[2], os.Getenv("FIXTURE_GO"))
+			fmt.Printf("\tdep\tgithub.com/caddyserver/caddy/v2\tv%s\thash\n", v[0])
+			fmt.Printf("\tdep\tgithub.com/caddy-dns/cloudflare\tv%s\thash\n", v[1])
+			fmt.Printf("\tbuild\tGOOS=linux\n\tbuild\tGOARCH=%s\n", v[2])
 		case "env":
 			fmt.Println(must.OK1(filepath.Abs("modules")))
 		default:
@@ -92,8 +101,9 @@ func main() {
 	case "xcaddy":
 		core := strings.TrimPrefix(args[1], "v")
 		dns := strings.TrimPrefix(args[3], "github.com/caddy-dns/cloudflare@v")
-		appendLine("builds", core+"+cloudflare"+dns+"-1+go"+os.Getenv("FIXTURE_GO"))
-		write("compiled", []byte(core+" "+dns))
+		arch := os.Getenv("GOARCH")
+		appendLine("builds", core+"+cloudflare"+dns+"-2+go"+os.Getenv("FIXTURE_GO")+" "+arch)
+		write("compiled", []byte(core+" "+dns+" "+arch))
 		for _, module := range []string{"caddyserver/caddy/v2@v" + core, "caddy-dns/cloudflare@v" + dns} {
 			dir := "modules/github.com/" + module
 			must.OK(os.MkdirAll(dir, 0755))
@@ -102,16 +112,14 @@ func main() {
 		must.OK(os.Link(must.OK1(os.Executable()), args[5]))
 	case "caddy":
 		v := strings.Fields(string(read("compiled")))
+		if v[2] != runtime.GOARCH {
+			panic("attempted to execute a foreign binary")
+		}
 		switch args[0] {
 		case "version":
 			fmt.Println("v" + v[0] + " hash")
 		case "list-modules":
-			if os.Getenv("WRONG_MODULE") != "" {
-				v[1] = "0.0.0"
-			}
 			fmt.Println("dns.providers.cloudflare v" + v[1])
-		case "build-info":
-			fmt.Println("build\tGOARCH=amd64")
 		case "validate":
 			must.OK1(os.Stat(args[2]))
 		default:

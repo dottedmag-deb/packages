@@ -1,11 +1,11 @@
 XCADDY := v0.4.7
 ACTIONLINT := v1.7.9
 PUSH_REPO := dottedmag-deb/packages
-PUSH_FILES := Makefile go.mod go.sum ':(glob)*.go' 'tests/*.go' \
+PUSH_FILES := Makefile go.mod go.sum ':(glob)*.go' keygen/main.go 'tests/*.go' \
               .github/workflows/check.yml .github/workflows/publish.yml
 export GOBIN := $(CURDIR)/build/bin
 export PATH := $(GOBIN):$(PATH)
-.PHONY: build help plan builder tool lint-tools lint fmt test check push clean
+.PHONY: build help plan builder tool keygen lint-tools lint fmt test check push clean
 
 build builder: export GOTOOLCHAIN := local
 
@@ -15,8 +15,9 @@ build: tool
 help:
 	@echo 'plan     Compare upstream versions with GitHub Releases (GH_TOKEN, GITHUB_REPOSITORY)'
 	@echo 'builder  Install xcaddy using Go'
-	@echo 'build    Build the package selected by make plan'
+	@echo 'build    Build the amd64 and arm64 packages selected by make plan'
 	@echo 'tool     Compile the publishing helper'
+	@echo 'keygen   Generate an RSA-4096 APT_SIGNING_KEY on stdout'
 	@echo 'lint-tools  Install actionlint with Go'
 	@echo 'lint     Check Go code and workflows'
 	@echo 'fmt      Format Go code'
@@ -35,6 +36,9 @@ plan: tool
 
 builder:
 	go install github.com/caddyserver/xcaddy/cmd/xcaddy@$(XCADDY)
+
+keygen:
+	@go run ./keygen
 
 lint-tools:
 	go install github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT)
