@@ -76,11 +76,7 @@ func main() {
 		case "https://deb.dottedmag.net/InRelease":
 			os.Stdout.Write(read("live"))
 		default:
-			_, file, ok := strings.Cut(url, "_linux_")
-			if !ok || args[3] != "-o" {
-				panic(args)
-			}
-			write(args[4], read("upstream_"+file))
+			panic(args)
 		}
 	case "go":
 		switch args[0] {
@@ -102,12 +98,12 @@ func main() {
 		core := strings.TrimPrefix(args[1], "v")
 		dns := strings.TrimPrefix(args[3], "github.com/caddy-dns/cloudflare@v")
 		arch := os.Getenv("GOARCH")
-		appendLine("builds", core+"+cloudflare"+dns+"-2+go"+os.Getenv("FIXTURE_GO")+" "+arch)
+		appendLine("builds", core+"+cloudflare"+dns+"+go"+os.Getenv("FIXTURE_GO")+"-1 "+arch)
 		write("compiled", []byte(core+" "+dns+" "+arch))
 		for _, module := range []string{"caddyserver/caddy/v2@v" + core, "caddy-dns/cloudflare@v" + dns} {
 			dir := "modules/github.com/" + module
 			must.OK(os.MkdirAll(dir, 0755))
-			write(dir+"/LICENSE", []byte("license"))
+			write(dir+"/LICENSE", []byte(module))
 		}
 		must.OK(os.Link(must.OK1(os.Executable()), args[5]))
 	case "caddy":
@@ -120,8 +116,6 @@ func main() {
 			fmt.Println("v" + v[0] + " hash")
 		case "list-modules":
 			fmt.Println("dns.providers.cloudflare v" + v[1])
-		case "validate":
-			must.OK1(os.Stat(args[2]))
 		default:
 			panic(args)
 		}

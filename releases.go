@@ -20,7 +20,7 @@ const triple = `[0-9]+\.[0-9]+\.[0-9]+`
 
 var (
 	stable         = regexp.MustCompile("^" + triple + "$")
-	packageVersion = regexp.MustCompile(`^(` + triple + `)\+cloudflare(` + triple + `)-2\+go(` + triple + `)$`)
+	packageVersion = regexp.MustCompile(`^(` + triple + `)\+cloudflare(` + triple + `)\+go(` + triple + `)-1$`)
 )
 
 type asset struct {
@@ -49,9 +49,8 @@ func githubList(path string) []githubRelease {
 	}
 }
 
-func latest(path string) (string, []asset) {
+func latest(path string) string {
 	var best string
-	var assets []asset
 	for _, r := range githubList(path) {
 		tag := r.Tag
 		if strings.HasSuffix(path, "/tags") {
@@ -62,11 +61,11 @@ func latest(path string) (string, []asset) {
 			continue
 		}
 		if version.Compare("go"+v, "go"+best) > 0 {
-			best, assets = v, r.Assets
+			best = v
 		}
 	}
 	require(best != "", "no stable release in %s", path)
-	return best, assets
+	return best
 }
 
 func latestGo() string {
@@ -89,15 +88,10 @@ func latestGo() string {
 
 type target struct {
 	Caddy, Cloudflare, Go string
-	Digests               map[string]string
 }
 
 func (t target) version() string {
-	return t.Caddy + "+cloudflare" + t.Cloudflare + "-2+" + t.Go
-}
-
-func (t target) upstream(arch string) string {
-	return "caddy_" + t.Caddy + "_linux_" + arch + ".deb"
+	return t.Caddy + "+cloudflare" + t.Cloudflare + "+" + t.Go + "-1"
 }
 
 type release struct {
@@ -191,15 +185,10 @@ func plan() {
 	if err := os.Remove(path); !os.IsNotExist(err) {
 		must.OK(err)
 	}
-	caddy, assets := latest("caddyserver/caddy/releases")
-	dns, _ := latest("caddy-dns/cloudflare/tags")
-	t := target{Caddy: caddy, Cloudflare: dns, Go: latestGo(), Digests: make(map[string]string)}
-	for _, a := range assets {
-		for _, arch := range architectures {
-			if a.Name == t.upstream(arch) {
-				t.Digests[arch] = a.Digest
-			}
-		}
+	t := target{
+		Caddy:      latest("caddyserver/caddy/releases"),
+		Cloudflare: latest("caddy-dns/cloudflare/tags"),
+		Go:         latestGo(),
 	}
 	log.Print("Selected ", t.version())
 	releases := published()

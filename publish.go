@@ -30,8 +30,10 @@ func assemble(v string) {
 		require(packageVersion.MatchString(v), "invalid package version %q", v)
 		r := release{Version: v, Packages: make(map[string]asset)}
 		for _, arch := range architectures {
-			path := "build/" + filename(v, arch)
-			checkDeb(path, name, v, arch)
+			file := filename(v, arch)
+			path := "build/" + file
+			got := output("dpkg-deb", "--show", "--showformat=${Package}_${Version}_${Architecture}.deb", path)
+			require(string(got) == file, "%s: package metadata identifies %s", path, got)
 			r.Packages[arch] = asset{Digest: digest(path)}
 		}
 		releases = append(releases, r)

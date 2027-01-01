@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,8 +20,8 @@ import (
 const (
 	pkg    = "dottedmag-caddy-cloudflare"
 	site   = "build/site/"
-	first  = "2.11.0+cloudflare0.10.0-2+go1.27.9"
-	second = "2.11.0+cloudflare0.10.0-2+go1.27.10"
+	first  = "2.11.0+cloudflare0.10.0+go1.27.9-1"
+	second = "2.11.0+cloudflare0.10.0+go1.27.10-1"
 )
 
 func read(path string) string    { return string(must.OK1(os.ReadFile(path))) }
@@ -54,7 +55,7 @@ func equal(t *testing.T, got, want string) {
 func setup(t *testing.T) {
 	root := t.TempDir()
 	must.OK(os.Mkdir(root+"/keys", 0700))
-	for _, dir := range []string{"bin", "assets", "store", "fixture/DEBIAN", "fixture/usr/bin", "fixture/etc/caddy"} {
+	for _, dir := range []string{"bin", "assets", "store", "fixture/DEBIAN"} {
 		must.OK(os.MkdirAll(filepath.Join(root, dir), 0755))
 	}
 	for name, path := range map[string]string{"publisher": "..", "keygen": "../keygen", "checkapt": "./checkapt", "fixture": "./fixture"} {
@@ -74,23 +75,13 @@ func setup(t *testing.T) {
 	t.Setenv("GITHUB_SHA", strings.Repeat("a", 40))
 	t.Setenv("FIXTURE_GO", "1.27.9")
 	t.Setenv("WRONG_MODULE", "")
-	write("fixture/etc/caddy/Caddyfile", "")
-	write("published", `[{"tag_name":"unrelated"},{"tag_name":"deb-9.0.0+cloudflare0.1.0-2+go1.27.0","draft":true}]`)
-}
-
-func deb(t *testing.T, name, v, arch, path string) {
-	write("fixture/DEBIAN/control", fmt.Sprintf("Package: %s\nVersion: %s\nArchitecture: %s\nDescription: Fixture\nMaintainer: Test <test@example.org>\n", name, v, arch))
-	ok(t, "dpkg-deb", "--root-owner-group", "--build", "fixture", path)
+	write("published", `[{"tag_name":"unrelated"},{"tag_name":"deb-9.0.0+cloudflare0.1.0+go1.27.0-1","draft":true}]`)
 }
 
 func caddyFeed(versions ...string) {
-	amd := sha256.Sum256([]byte(read("upstream_amd64.deb")))
-	arm := sha256.Sum256([]byte(read("upstream_arm64.deb")))
 	var releases []string
 	for _, v := range versions {
-		releases = append(releases, fmt.Sprintf(`{"tag_name":"v%[1]s","assets":[
-			{"name":"caddy_%[1]s_linux_arm64.deb","digest":"sha256:%[3]x"},
-			{"name":"caddy_%[1]s_linux_amd64.deb","digest":"sha256:%[2]x"}]}`, v, amd, arm))
+		releases = append(releases, fmt.Sprintf(`{"tag_name":"v%s"}`, v))
 	}
 	write("caddy", "["+strings.Join(releases, ",")+`,{"tag_name":"v3.0.0-rc.1"},{"tag_name":"v3.1.0","prerelease":true},{"tag_name":"v3.2.0","draft":true}]`)
 }
@@ -109,7 +100,7 @@ func assemble(t *testing.T, v string) string {
 
 func plan(t *testing.T, v string) {
 	t.Helper()
-	equal(t, ok(t, "publisher", "plan"), "version="+v+"\ngo="+strings.Split(v, "+go")[1])
+	equal(t, ok(t, "publisher", "plan"), "version="+v+"\ngo="+os.Getenv("FIXTURE_GO"))
 }
 
 func publish(t *testing.T, v, secret string) {
@@ -159,6 +150,28 @@ func checkSite(t *testing.T, count int, oldest string) {
 	}
 }
 
+func checkPackage(t *testing.T, arch string) {
+	t.Helper()
+	path := site + "pool/" + file(first, arch)
+	equal(t, ok(t, "dpkg-deb", "-f", path, "Depends"), "ca-certificates")
+	root := t.TempDir()
+	ok(t, "dpkg-deb", "--raw-extract", path, root)
+	var files []string
+	must.OK(fs.WalkDir(os.DirFS(root), ".", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, path)
+		}
+		return err
+	}))
+	docs := "usr/share/doc/" + pkg + "/"
+	want := []string{"DEBIAN/control", "DEBIAN/md5sums", "usr/bin/caddy", docs + "cloudflare.LICENSE", docs + "copyright"}
+	if !slices.Equal(files, want) {
+		t.Fatalf("%s files: got %v, want %v", arch, files, want)
+	}
+	equal(t, read(root+"/"+docs+"copyright"), "caddyserver/caddy/v2@v2.11.0")
+	equal(t, read(root+"/"+docs+"cloudflare.LICENSE"), "caddy-dns/cloudflare@v0.10.0")
+}
+
 func TestPublishing(t *testing.T) {
 	setup(t)
 	var fingerprint bytes.Buffer
@@ -167,9 +180,6 @@ func TestPublishing(t *testing.T) {
 	secret := string(must.OK1(gen.Output()))
 	if !strings.HasPrefix(secret, "-----BEGIN PGP PRIVATE KEY BLOCK-----\n") || !strings.HasSuffix(secret, "-----END PGP PRIVATE KEY BLOCK-----\n") {
 		t.Fatal("expected an armored private key on stdout")
-	}
-	for _, arch := range []string{"amd64", "arm64"} {
-		deb(t, "caddy", "2.11.0", arch, "upstream_"+arch+".deb")
 	}
 	caddyFeed("2.8.0", "2.11.0", "2.9.0")
 	write("tags", `[{"name":"v0.9.0"},{"name":"v0.10.0"},{"name":"v1.0.0-rc.1"}]`)
@@ -181,13 +191,10 @@ func TestPublishing(t *testing.T) {
 		write(feed, original)
 	}
 
-	plan(t, first)
-	original := read("upstream_amd64.deb")
-	write("upstream_amd64.deb", "corrupt")
-	run(t, "SHA-256 mismatch", "publisher", "build")
-	write("upstream_amd64.deb", original)
 	publish(t, first, secret)
 	checkSite(t, 1, first)
+	checkPackage(t, "amd64")
+	checkPackage(t, "arm64")
 	info := ok(t, "gpg", "--batch", "--with-colons", "--show-keys", site+"key.asc")
 	match := regexp.MustCompile(`(?m)^pub:[^:]*:4096:1:.*\nfpr:::::::::([0-9A-F]+):`).FindStringSubmatch(info)
 	if match == nil {
@@ -198,8 +205,6 @@ func TestPublishing(t *testing.T) {
 	}
 	ok(t, "gpg", "--batch", "--import", site+"key.asc")
 	ok(t, "gpg", "--batch", "--verify", site+"Release.gpg", site+"Release")
-	ok(t, "dpkg-deb", "-x", site+"pool/"+file(first, "amd64"), "extracted")
-	equal(t, read("extracted/usr/share/doc/"+pkg+"/copyright"), "license")
 	saved := sha256.Sum256([]byte(read(site + "pool/" + file(first, "amd64"))))
 
 	// A fresh runner can recover a failed Pages deployment from Releases.
@@ -234,22 +239,23 @@ func TestPublishing(t *testing.T) {
 	}
 
 	write("tags", `[{"name":"v0.10.0"},{"name":"v0.12.0"},{"name":"v0.11.0"}]`)
-	publish(t, "2.11.0+cloudflare0.12.0-2+go1.27.10", secret)
+	publish(t, "2.11.0+cloudflare0.12.0+go1.27.10-1", secret)
 	caddyFeed("2.11.0", "2.13.0", "2.12.0")
-	publish(t, "2.13.0+cloudflare0.12.0-2+go1.27.10", secret)
+	publish(t, "2.13.0+cloudflare0.12.0+go1.27.10-1", secret)
 	checkSite(t, 4, first)
 
 	// Publish older versions later to make release order differ from Debian order.
-	older := []string{"2.9.0+cloudflare0.10.0-2+go1.27.9"}
+	older := []string{"2.9.0+cloudflare0.10.0+go1.27.9-1"}
 	for i := 8; i <= 10; i++ {
-		older = append(older, fmt.Sprintf("2.10.0+cloudflare0.9.0-2+go1.27.%d", i))
+		older = append(older, fmt.Sprintf("2.10.0+cloudflare0.9.0+go1.27.%d-1", i))
 	}
 	for i := 1; i <= 4; i++ {
-		older = append(older, fmt.Sprintf("2.10.0+cloudflare0.10.0-2+go1.27.%d", i))
+		older = append(older, fmt.Sprintf("2.10.0+cloudflare0.10.0+go1.27.%d-1", i))
 	}
 	for _, v := range older {
 		for _, arch := range []string{"amd64", "arm64"} {
-			deb(t, pkg, v, arch, "build/"+file(v, arch))
+			write("fixture/DEBIAN/control", fmt.Sprintf("Package: %s\nVersion: %s\nArchitecture: %s\nDescription: Fixture\nMaintainer: Test <test@example.org>\n", pkg, v, arch))
+			ok(t, "dpkg-deb", "--root-owner-group", "--build", "fixture", "build/"+file(v, arch))
 		}
 		t.Setenv("VERSION", v)
 		ok(t, "publisher", "release")
@@ -262,7 +268,7 @@ func TestPublishing(t *testing.T) {
 	ok(t, "checkapt", older[2])
 
 	caddyFeed("2.14.0", "2.13.0")
-	plan(t, "2.14.0+cloudflare0.12.0-2+go1.27.10")
+	plan(t, "2.14.0+cloudflare0.12.0+go1.27.10-1")
 	t.Setenv("WRONG_MODULE", "arm64")
 	run(t, "missing Cloudflare module", "publisher", "build")
 	t.Setenv("WRONG_MODULE", "")
@@ -270,7 +276,7 @@ func TestPublishing(t *testing.T) {
 	write("tags", `[{"name":"v0.13.0"}]`)
 	write("go.json", `[{"version":"go1.28.0","stable":true}]`)
 	t.Setenv("FIXTURE_GO", "1.28.0")
-	last := "2.15.0+cloudflare0.13.0-2+go1.28.0"
+	last := "2.15.0+cloudflare0.13.0+go1.28.0-1"
 	publish(t, last, secret)
 	checkSite(t, 10, older[3])
 	if sha256.Sum256([]byte(read(site+"pool/"+file(first, "amd64")))) != saved {
