@@ -1,4 +1,4 @@
-module dottedmag-caddy-cloudflare
+module dottedmag-deb
 
 go 1.23.0
 

@@ -1,4 +1,4 @@
-name: Publish Caddy with Cloudflare DNS
+name: Publish Debian packages
 
 on:
   schedule:
@@ -8,7 +8,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: dottedmag-caddy-cloudflare
+  group: dottedmag-deb
   cancel-in-progress: false
 
 jobs:
@@ -17,7 +17,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      version: ${{ steps.upload.outcome == 'success' && steps.plan.outputs.version || '' }}
+      tags: ${{ steps.upload.outcome == 'success' && steps.plan.outputs.tags || '' }}
       refresh: ${{ steps.plan.outputs.refresh }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,19 +29,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: make -s plan >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.plan.outputs.version != ''
+        if: steps.plan.outputs.go != ''
         with:
           go-version: ${{ steps.plan.outputs.go }}
           cache: false
-      - name: Build amd64 and arm64 packages
-        if: steps.plan.outputs.version != ''
-        run: make builder build
+      - name: Install xcaddy
+        if: steps.plan.outputs.xcaddy == 'true'
+        run: make builder
+      - name: Build each package for its supported architectures
+        if: steps.plan.outputs.tags != ''
+        run: make build
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.plan.outputs.version != ''
+        if: steps.plan.outputs.tags != ''
         with:
           name: package
-          path: build/dottedmag-caddy-cloudflare_${{ steps.plan.outputs.version }}_*.deb
+          path: build/*.deb
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -50,7 +53,7 @@ jobs:
   publish:
     needs: build
     # A stale site can still be recovered from releases after a build failure.
-    if: ${{ !cancelled() && (needs.build.outputs.version != '' || needs.build.outputs.refresh == 'true') }}
+    if: ${{ !cancelled() && (needs.build.outputs.tags != '' || needs.build.outputs.refresh == 'true') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -60,15 +63,15 @@ jobs:
           persist-credentials: false
       - run: make tool
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.build.outputs.version != ''
+        if: needs.build.outputs.tags != ''
         with:
           name: package
           path: build
       - id: site
-        name: Assemble the ten highest versions for Pages
+        name: Assemble the latest version of each package for Pages
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.build.outputs.version }}
+          TAGS: ${{ needs.build.outputs.tags }}
         run: build/bin/publisher site >> "$GITHUB_OUTPUT"
       - name: Install APT index tools
         run: sudo apt-get update && sudo apt-get install -y apt-utils
@@ -76,13 +79,13 @@ jobs:
         env:
           APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
         run: build/bin/publisher sign
-      - name: Verify both APT downloads
+      - name: Verify APT downloads for both architectures
         run: go run ./tests/checkapt
-      - name: Publish both packages and the public key
-        if: steps.site.outputs.release != ''
+      - name: Publish each new version with the public key
+        if: steps.site.outputs.tags != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.site.outputs.release }}
+          TAGS: ${{ steps.site.outputs.tags }}
         run: build/bin/publisher release
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

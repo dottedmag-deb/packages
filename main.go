@@ -1,4 +1,4 @@
-// Command publisher builds and publishes the Caddy package from GitHub Actions.
+// Command publisher prepares and publishes Debian packages from GitHub Actions.
 package main
 
 import (
@@ -15,12 +15,16 @@ import (
 )
 
 const (
-	name    = "dottedmag-caddy-cloudflare"
-	site    = "build/site"
-	siteURL = "https://deb.dottedmag.net/"
+	caddy           = "dottedmag-caddy-cloudflare"
+	mochi           = "dottedmag-mochi-mqtt"
+	perses          = "dottedmag-perses"
+	alertmanager    = "dottedmag-alertmanager"
+	telegraf        = "dottedmag-telegraf"
+	victoriaMetrics = "dottedmag-victoria-metrics"
+	vmAlert         = "dottedmag-vmalert"
+	site            = "build/site"
+	siteURL         = "https://deb.dottedmag.net/"
 )
-
-var architectures = []string{"amd64", "arm64"}
 
 func main() {
 	log.SetFlags(0)
@@ -38,11 +42,13 @@ func main() {
 	case "build":
 		build()
 	case "site":
-		assemble(os.Getenv("VERSION"))
+		assemble()
 	case "sign":
 		sign()
 	case "release":
-		createRelease(os.Getenv("VERSION"))
+		for _, p := range requested() {
+			createRelease(p)
+		}
 	default:
 		log.Fatalf("unknown command %q", os.Args[1])
 	}

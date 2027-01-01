@@ -14,8 +14,8 @@ build: tool
 
 help:
 	@echo 'plan     Compare upstream versions with GitHub Releases (GH_TOKEN, GITHUB_REPOSITORY)'
-	@echo 'builder  Install xcaddy using Go'
-	@echo 'build    Build the amd64 and arm64 packages selected by make plan'
+	@echo 'builder  Install xcaddy for Caddy builds only'
+	@echo 'build    Build the packages selected by make plan for their supported architectures'
 	@echo 'tool     Compile the publishing helper'
 	@echo 'keygen   Generate an RSA-4096 APT_SIGNING_KEY on stdout'
 	@echo 'lint-tools  Install actionlint with Go'
@@ -65,7 +65,7 @@ push:
 	tar -xf "$$tmp/source.tar" -C "$$tmp/repo"; \
 	git -C "$$tmp/repo" add -- $(PUSH_FILES); \
 	git -C "$$tmp/repo" diff --cached --quiet && exit 0; \
-	git -C "$$tmp/repo" commit -m 'Update Caddy packaging workflows'; \
+	git -C "$$tmp/repo" commit -m 'Update Debian packaging workflows'; \
 	git -C "$$tmp/repo" push origin HEAD
 
 clean:

@@ -87,21 +87,20 @@ func indexHTML(releases []release, fingerprint string) {
 	fmt.Fprintf(&page, `<!doctype html>
 <html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Caddy with Cloudflare DNS for Debian</title>
-<h1>Caddy with Cloudflare DNS for Debian amd64 and arm64</h1>
-<pre>deb [signed-by=/etc/apt/keyrings/%s.asc] %s ./</pre>
+<title>dottedmag-deb</title>
+<h1>Debian packages for amd64 and arm64</h1>
+<pre>deb [signed-by=/etc/apt/keyrings/dottedmag-deb.asc] %s ./</pre>
 <p><a href="https://github.com/%s/releases">All releases</a>
  · <a href="key.asc">Signing key</a> <code>%s</code>
  · <a href="Packages">Package checksums</a></p>
-<ul>
-`, name, siteURL, os.Getenv("GITHUB_REPOSITORY"), fingerprint)
+`, siteURL, os.Getenv("GITHUB_REPOSITORY"), fingerprint)
 	for _, r := range releases {
-		fmt.Fprintf(&page, "<li>%s", r.Version)
-		for _, arch := range architectures {
-			fmt.Fprintf(&page, " <a href=\"pool/%s\">%s</a>", filename(r.Version, arch), arch)
+		fmt.Fprintf(&page, "<h2>%s</h2>\n<pre>apt install %s</pre>\n<p>%s", packages[r.Name].title, r.Name, r.Version)
+		for _, arch := range packages[r.Name].arches {
+			fmt.Fprintf(&page, " <a href=\"pool/%s\">%s</a>", r.filename(arch), arch)
 		}
-		fmt.Fprintln(&page, "</li>")
+		fmt.Fprintln(&page, "</p>")
 	}
-	fmt.Fprintln(&page, "</ul></html>")
+	fmt.Fprintln(&page, "</html>")
 	writeSite("index.html", page.Bytes())
 }

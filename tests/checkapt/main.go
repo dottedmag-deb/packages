@@ -1,13 +1,13 @@
-// Command checkapt downloads each architecture using only the staged site and its public key.
+// Command checkapt checks APT's selection against the staged packages for both architectures.
 package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 
 	"github.com/dottedmag/must"
 )
@@ -43,18 +43,29 @@ APT::Architecture "%[2]s";
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		must.OK(cmd.Run())
 	}
-	pkg := "dottedmag-caddy-cloudflare"
-	if len(os.Args) > 1 {
-		pkg += "=" + os.Args[1]
+	var selected []struct {
+		Name, Version string
+		Packages      map[string]struct{}
+	}
+	must.OK(json.Unmarshal(must.OK1(os.ReadFile("build/selected.json")), &selected))
+	if len(selected) == 0 {
+		panic("no packages selected")
 	}
 	apt("update", "--error-on=any")
-	apt("download", pkg)
-	files := must.OK1(filepath.Glob(dir + "/*.deb"))
-	if len(files) != 1 || !strings.HasSuffix(files[0], "_"+arch+".deb") {
-		panic("expected one " + arch + " APT download")
-	}
-	want := must.OK1(os.ReadFile(site + "/pool/" + filepath.Base(files[0])))
-	if !bytes.Equal(must.OK1(os.ReadFile(files[0])), want) {
-		panic("APT and direct downloads differ")
+	seen := make(map[string]bool)
+	for _, p := range selected {
+		if seen[p.Name] {
+			panic("multiple versions selected for " + p.Name)
+		}
+		seen[p.Name] = true
+		if _, ok := p.Packages[arch]; !ok {
+			continue
+		}
+		apt("download", p.Name)
+		file := p.Name + "_" + p.Version + "_" + arch + ".deb"
+		direct := must.OK1(os.ReadFile(site + "/pool/" + file))
+		if !bytes.Equal(must.OK1(os.ReadFile(dir+"/"+file)), direct) {
+			panic("APT and direct downloads differ for " + file)
+		}
 	}
 }

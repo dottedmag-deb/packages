@@ -32,7 +32,7 @@ func create(tag string, files []string) {
 		path := dir + "/" + filepath.Base(file)
 		write(path, data)
 		must.OK(os.Link(path, fmt.Sprintf("assets/%d", id)))
-		assets = append(assets, map[string]any{"id": id, "name": filepath.Base(file), "state": "uploaded", "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(data))})
+		assets = append(assets, map[string]any{"id": id, "name": filepath.Base(file), "state": "uploaded", "size": len(data), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(data))})
 	}
 	var published []json.RawMessage
 	must.OK(json.Unmarshal(read("published"), &published))
@@ -50,6 +50,16 @@ func github(args []string) {
 		os.Stdout.Write(read("caddy"))
 	case "repos/caddy-dns/cloudflare/tags?per_page=100&page=1":
 		os.Stdout.Write(read("tags"))
+	case "repos/mochi-mqtt/server/releases?per_page=100&page=1":
+		os.Stdout.Write(read("mochi"))
+	case "repos/perses/perses/releases?per_page=100&page=1":
+		os.Stdout.Write(read("perses"))
+	case "repos/prometheus/alertmanager/releases?per_page=100&page=1":
+		os.Stdout.Write(read("alertmanager"))
+	case "repos/influxdata/telegraf/releases?per_page=100&page=1":
+		os.Stdout.Write(read("telegraf"))
+	case "repos/VictoriaMetrics/VictoriaMetrics/releases?per_page=100&page=1":
+		os.Stdout.Write(read("victoria"))
 	case "repos/example/caddy/releases?per_page=100&page=1":
 		// The package releases are on the second page.
 		fmt.Printf("[%s{}]\n", strings.Repeat(`{"tag_name":"unrelated"},`, 99))
@@ -76,11 +86,57 @@ func main() {
 		case "https://deb.dottedmag.net/InRelease":
 			os.Stdout.Write(read("live"))
 		default:
-			panic(args)
+			name := filepath.Base(url)
+			if name == "LICENSE" {
+				os.Stdout.Write(read(strings.TrimPrefix(url, "https://raw.githubusercontent.com/")))
+				return
+			}
+			var prefix string
+			switch {
+			case strings.HasPrefix(name, "perses_"):
+				prefix = "https://github.com/perses/perses/releases/download/v" + strings.Split(name, "_")[1] + "/"
+			case strings.HasPrefix(name, "alertmanager-"):
+				v := strings.Split(strings.TrimPrefix(name, "alertmanager-"), ".linux-")[0]
+				prefix = "https://github.com/prometheus/alertmanager/releases/download/v" + v + "/"
+			case strings.HasPrefix(name, "telegraf-"):
+				prefix = "https://dl.influxdata.com/telegraf/releases/"
+			case strings.HasPrefix(name, "victoria-metrics-"), strings.HasPrefix(name, "vmutils-"):
+				_, v, _ := strings.Cut(name, "-v")
+				prefix = "https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/v" + strings.TrimSuffix(v, ".tar.gz") + "/"
+			}
+			if prefix == "" || url != prefix+name || args[len(args)-3] != "-o" {
+				panic(args)
+			}
+			appendLine("downloads", name)
+			must.OK(os.Link(name, args[len(args)-2]))
 		}
 	case "go":
 		switch args[0] {
+		case "install":
+			const module = "github.com/mochi-mqtt/server/v2"
+			v, ok := strings.CutPrefix(args[len(args)-1], module+"/cmd/docker@v")
+			if !ok || os.Getenv("GOOS") != "linux" || os.Getenv("CGO_ENABLED") != "0" || os.Getenv("GOBIN") != "" {
+				panic(args)
+			}
+			arch := os.Getenv("GOARCH")
+			dir := os.Getenv("GOPATH") + "/bin"
+			if arch != runtime.GOARCH {
+				dir += "/linux_" + arch
+			}
+			must.OK(os.MkdirAll(dir, 0755))
+			must.OK(os.WriteFile(dir+"/docker", read("broker-"+v+"-"+arch), 0755))
+			src := os.Getenv("GOMODCACHE") + "/" + module + "@v" + v
+			must.OK(os.MkdirAll(src, 0755))
+			write(src+"/LICENSE.md", []byte("Mochi "+v))
+			appendLine("brokers", v+" "+arch)
 		case "version":
+			if filepath.Base(args[2]) == "mochi-mqtt" {
+				fmt.Printf("%s: go%s\n", args[2], os.Getenv("FIXTURE_GO"))
+			}
+			if filepath.Base(args[2]) != "caddy" {
+				os.Stdout.Write(read(args[2]))
+				return
+			}
 			v := strings.Fields(string(read("compiled")))
 			if os.Getenv("WRONG_MODULE") == v[2] {
 				v[1] = "0.0.0"

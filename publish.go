@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/dottedmag/must"
 )
@@ -18,7 +19,7 @@ func download(id int64, path string) {
 	run(cmd)
 }
 
-func assemble(v string) {
+func assemble() {
 	releases := published()
 	must.OK(os.MkdirAll("build", 0755))
 	must.OK(os.Mkdir(site, 0755))
@@ -26,23 +27,26 @@ func assemble(v string) {
 	if len(releases) > 0 {
 		download(releases[0].KeyID, "build/previous.asc")
 	}
-	if v != "" && !contains(releases, v) {
-		require(packageVersion.MatchString(v), "invalid package version %q", v)
-		r := release{Version: v, Packages: make(map[string]asset)}
-		for _, arch := range architectures {
-			file := filename(v, arch)
+	var tags []string
+	for _, p := range requested() {
+		if contains(releases, p) {
+			continue
+		}
+		r := release{packageVersion: p, Packages: make(map[string]asset)}
+		for _, arch := range packages[p.Name].arches {
+			file := p.filename(arch)
 			path := "build/" + file
 			got := output("dpkg-deb", "--show", "--showformat=${Package}_${Version}_${Architecture}.deb", path)
 			require(string(got) == file, "%s: package metadata identifies %s", path, got)
-			r.Packages[arch] = asset{Digest: digest(path)}
+			r.Packages[arch] = asset{Digest: digest(path), Size: must.OK1(os.Stat(path)).Size()}
 		}
 		releases = append(releases, r)
-		fmt.Println("release=" + v)
+		tags = append(tags, p.tag())
 	}
-	selected := topTen(releases)
+	selected := forPages(releases)
 	for _, r := range selected {
 		for arch, a := range r.Packages {
-			file := filename(r.Version, arch)
+			file := r.filename(arch)
 			path := site + "/pool/" + file
 			if a.ID == 0 {
 				must.OK(os.Link("build/"+file, path))
@@ -53,14 +57,17 @@ func assemble(v string) {
 		}
 	}
 	writeJSON("build/selected.json", selected)
+	if len(tags) > 0 {
+		fmt.Println("tags=" + strings.Join(tags, " "))
+	}
 }
 
-func createRelease(v string) {
-	require(packageVersion.MatchString(v), "invalid package version %q", v)
-	args := []string{"release", "create", "deb-" + v, "--target", os.Getenv("GITHUB_SHA"), "--title", v,
-		"--notes", "Caddy with Cloudflare DNS for Debian amd64 and arm64", site + "/key.asc"}
-	for _, arch := range architectures {
-		args = append(args, "build/"+filename(v, arch))
+func createRelease(p packageVersion) {
+	title := packages[p.Name].title
+	args := []string{"release", "create", p.tag(), "--target", os.Getenv("GITHUB_SHA"), "--title", title + " " + p.Version,
+		"--notes", title + " for Debian " + strings.Join(packages[p.Name].arches, " and "), site + "/key.asc"}
+	for _, arch := range packages[p.Name].arches {
+		args = append(args, "build/"+p.filename(arch))
 	}
 	run(command("gh", args...))
 }
